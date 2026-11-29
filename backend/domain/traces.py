@@ -8,6 +8,7 @@ from core.errors import DomainError
 from domain.batches import get_batch
 from domain.contracts import TraceIn
 from domain.features import extract
+from domain.warnings import void_pending_warnings
 
 router = APIRouter(tags=["Probe trace"])
 FIELDS = """
@@ -39,7 +40,7 @@ def seal_trace(code: str, body: TraceIn, actor=Depends(allow("operator", "admin"
         current = conn.execute("SELECT 1 FROM roast_traces WHERE batch_code=%s", (code,)).fetchone()
         if current:
             raise DomainError(409, "A sealed probe trace already exists for this roast")
-        return conn.execute(f"""
+        sealed = conn.execute(f"""
             INSERT INTO roast_traces(
                 batch_code,probe_file,first_crack_seconds,drop_seconds,drop_celsius,development_percent,
                 final_rise_celsius_per_min,mean_exhaust_celsius,points,recorded_by
@@ -47,3 +48,6 @@ def seal_trace(code: str, body: TraceIn, actor=Depends(allow("operator", "admin"
             """, (code, body.probe_file, body.first_crack_seconds, *measurements.row(),
                   Jsonb([point.model_dump() for point in body.points]), actor["id"])
         ).fetchone()
+        # Sealing the formal curve closes the live window: warnings never emitted are voided.
+        void_pending_warnings(conn, code)
+        return sealed

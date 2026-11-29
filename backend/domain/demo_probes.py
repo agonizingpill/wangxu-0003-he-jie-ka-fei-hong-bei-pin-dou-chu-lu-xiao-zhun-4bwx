@@ -8,7 +8,9 @@ DEMO_BLEND = "BROWN-42"
 DEMO_ROASTER = "drum-a"
 DAYS = tuple(date(2026, 11, number) for number in (23, 24, 25, 26, 27))
 CENTERS = {
-    CupClass.UNDER: (555, 183.0, 525, 22.0, 184.0),
+    # Under roasts still run past the one-minute checkpoint; their low drop temperature is the
+    # class signal, so every retained curve covers first crack + 60 seconds.
+    CupClass.UNDER: (605, 183.0, 525, 22.0, 184.0),
     CupClass.BALANCED: (632, 203.0, 534, 7.0, 205.0),
     CupClass.OVER: (718, 221.5, 544, 4.0, 226.0),
 }

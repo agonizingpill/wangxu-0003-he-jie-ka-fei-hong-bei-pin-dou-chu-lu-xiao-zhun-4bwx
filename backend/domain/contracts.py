@@ -81,6 +81,33 @@ class ReferenceIn(TraceIn):
     cup_class: CupClass
 
 
+class FirstCrackIn(BaseModel):
+    first_crack_seconds: int = Field(ge=120, le=1300)
+
+
+class ProbeSegmentIn(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    segment_no: int = Field(ge=1, le=200)
+    probe_file: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,75}\.csv$")
+    points: list[ProbePoint] = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def seconds_increase(self):
+        times = [point.seconds for point in self.points]
+        if any(a >= b for a, b in zip(times, times[1:])):
+            raise ValueError("Seconds within a probe segment must strictly increase")
+        return self
+
+
+class WarningState(StrEnum):
+    COLLECTING = "collecting"
+    ISSUED = "issued"
+    WITHHELD = "withheld"
+    UNAVAILABLE = "unavailable"
+    VOIDED = "voided"
+
+
 class CupIn(BaseModel):
     cup_class: CupClass
     sensory_notes: str = Field(min_length=5, max_length=350)

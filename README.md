@@ -42,17 +42,34 @@ docker compose down
 | `GET/POST /roasts/{code}/trace` | 保存后查验不可覆写的探针轨迹 |
 | `POST /calibration/references`、`GET /calibration/coverage` | 导入独立杯测历史曲线或查验校准覆盖 |
 | `POST /roasts/{code}/grade`、`GET /jobs/{id}`、`GET /roasts/{code}/score` | 异步评分并查看校准证据 |
+| `POST /roasts/{code}/first-crack`、`POST /roasts/{code}/probe-segments`、`GET /roasts/{code}/warning` | 一爆后一分钟烘深预警：声明一爆、乱序分段探针与预警回查 |
 | `POST /roasts/{code}/panel-packet`、`GET /blind-panel/{code}`、`POST /blind-panel/{code}/result` | 用盲码派样、验样和回填感官结果 |
 | `GET/POST /roasts/{code}/disposition`、`GET /service-loadout` | 签看处置单，读门店交接单 |
+
+## 炉内烘深预警
+
+一爆过一分钟，烘焙师可以在封存正式曲线前看到这炉被判为烘深的概率。
+
+1. 一爆发生后调用 `POST /roasts/{code}/first-crack` 登记一爆秒数，系统为该炉建立唯一的预警台账。同一炉次重复声明同值幂等返回，改报其他秒数会被拒绝。
+2. 探针以带号分段（`segment_no` 从 1 起）上报，允许乱序到达。`(炉次, 段号)` 是天然幂等键：补传或重试同号分段不会重复写入，更不会重复发预警；同号不同数据按冲突拒绝。段号有缺口时持续等待，截至当前时点的片段齐了才判定。
+3. 模型只读取一爆后 60 秒检查点之前（含检查点）的探针值，检查点温度由相邻读数线性插值，之后到达的温度照常入库但永不入模。
+4. 训练集与正式评分同口径：仅限同拼方、同滚筒、早于当前上海烘焙日的已签盲杯参考，并按烘焙日用三折 GroupKFold 留组。参考曲线保留原始探针点，在检查点处截断后提取特征。每个参与拟合的日期均需含三个杯测级别，至少三个完整日期、18 条参考；达不到或 GroupKFold 平均平衡准确率低于 0.70 时，预警记为 `unavailable` 而不是放行。
+5. 通过校准线且烘深为最高概率分类时台账记为 `issued`，否则记为 `withheld`。每炉至多一条已发预警，补传、重试或后续分段都不会再触发。
+6. 下豆封存正式曲线即关闭炉内窗口：未发出的预警（含已算完但未发出的 `withheld`、`unavailable` 以及从未开窗口的炉次）一律作废为 `voided`；已发出的 `issued` 保留备查。正式评分流程不受影响，照常异步执行。
+7. `GET /roasts/{code}/warning` 可回查预警结论、校准证据，以及判定实际使用的分段编号、检查点截点和入窗探针点。
+
+预警状态机为 `collecting → issued | withheld | unavailable → voided`，其中只有 `issued` 代表预警真正发出。
 
 ## 模型与放行口径
 
 探针输入为从零起计的时间秒、豆温、排气温度和一爆时间。特征为下豆秒、下豆温、发展时间百分比、末段豆温升速（°C/min）和发展阶段的平均排气温。随机森林含 72 棵树，种子为 89，预测分类为欠熟、平衡与烘深。训练限同拼方同滚筒且早于当前上海当地烘焙日的参考，每个参与拟合的日期均包含三个杯测级别。至少需要三个完整日期及 18 条参考。三折 GroupKFold 按日期留组，记录每折平衡准确率及输入摘要 SHA-256。放行要求平均平衡准确率至少 0.70、平衡类置信度至少 0.65，且独立杯测判为平衡。无法满足放行条件时，可凭签署的杯测结果留样待查。合成参考用于复现流程，投产需要本地杯测档案和门店复审标准。
 
+炉内预警复用同一随机森林口径（72 棵树、种子 89、按日期 GroupKFold、0.70 校准线），但特征只取自一爆后 60 秒检查点：一爆秒、检查点豆温、一爆后豆温升速（°C/min）、检查点排气温和发展窗平均排气温。检查点温度在相邻探针读数间线性插值，平均排气温按时间梯形积分，因此与探针分段方式无关。历史参考在入库时保留原始探针点与一爆秒，供检查点截断训练使用。
+
 ## 技术与目录
 
 - Python 3.11、FastAPI 和 Uvicorn 提供 JSON API。PostgreSQL 保存实体和持久任务队列，Redis 支持进程心跳，Nginx 转发 HTTP。
-- `backend/domain` 内持有领域入参、炉次、轨迹、参考、模型、盲样、签单和种子。 `backend/migrations` 负责表与键约束。`backend/core` 提供 JWT、审计、事务、错误和运行状态。`backend/scripts/seed_demo.py` 支持按自然键增补演示数据。
+- `backend/domain` 内持有领域入参、炉次、轨迹、参考、模型、盲样、签单、炉内预警和种子。`live_features.py` 与 `live_classifier.py` 分别负责检查点特征与日期留组校准，`warnings.py` 维护分段幂等、预警状态机和封存作废。`backend/migrations` 负责表与键约束。`backend/core` 提供 JWT、审计、事务、错误和运行状态。`backend/scripts/seed_demo.py` 支持按自然键增补演示数据。
 - 杯测枚举 `underdeveloped`、`balanced`、`overdeveloped` 与处置枚举 `release`、`hold` 分别出现在 `domain/contracts.py` 和对应 SQL 检查约束。
 - 本地开发可先启动 `db`、`redis`，在 `backend` 的 Python 虚拟环境安装 `requirements.txt`，设置 `PROJECT_ID=wangxu-0003`、`DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 与 `SEED_DEMO`，分别运行 `uvicorn main:app` 和 `python -m core.queue_worker`。数据库和 Redis 可用容器内网络地址或配置为本地实例；Compose 写法见 `docker-compose.yml`。
 - 环境变量清单见 `.env.example`。数据库密码和签名密钥在定制部署前改为专用随机值。
